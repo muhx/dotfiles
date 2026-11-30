@@ -1,1 +1,3 @@
 # Rocky and other dnf distros only. rstuck adds curl itself if it is missing.
+# The Node.js build in rstuck.toml needs it.
+libatomic

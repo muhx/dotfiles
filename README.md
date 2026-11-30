@@ -39,7 +39,7 @@ git clone https://github.com/muhx/dotfiles.git ~/dotfiles
 Then do step 3 above and log in again. What `rstuck apply` does on Linux:
 
 - Installs the [system packages](#packages) with apt or dnf. On Rocky it enables EPEL first, for htop. It adds GitHub's apt or dnf repo for `gh`.
-- Installs the tools in [`rstuck.toml`](rstuck.toml) (antidote, fzf, Starship and zoxide) for your user under `~/.local`, because distro versions are often too old (`fzf --zsh` needs 0.48+).
+- Installs the tools in [`rstuck.toml`](rstuck.toml) (antidote, fzf, Starship, zoxide, and Node.js 26 with npm) for your user under `~/.local`, because distro versions are often too old (`fzf --zsh` needs 0.48+). Node.js is installed this way on macOS too.
 - Installs Rust with rustup into `~/.cargo` to build the alias-tips helper, unless cargo 1.85+ is already there.
 - Changes your login shell to zsh.
 

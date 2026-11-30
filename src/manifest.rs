@@ -100,7 +100,7 @@ mod tests {
     fn shipped_manifest_is_valid() {
         let manifest = Manifest::parse(include_str!("../rstuck.toml")).unwrap();
         let names: Vec<_> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["antidote", "fzf", "starship", "zoxide"]);
+        assert_eq!(names, ["antidote", "fzf", "starship", "zoxide", "node"]);
     }
 
     #[test]
