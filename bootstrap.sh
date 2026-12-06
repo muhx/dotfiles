@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build rstuck from this clone, install it to ~/.local/bin and run `rstuck apply`.
+# Build rstack from this clone, install it to ~/.local/bin and run `rstack apply`.
 # Usage: ./bootstrap.sh [--link-only | --no-root] [--dry-run]
-# This is only what a machine needs before rstuck can run. Everything else is in rstuck.
+# This is only what a machine needs before rstack can run. Everything else is in rstack.
 # --link-only, --no-root and --dry-run never install system packages.
 set -euo pipefail
 
@@ -57,7 +57,7 @@ elif ! have_prerequisites; then
   fi
 fi
 
-# rstuck needs Rust 1.85+ (rust-version in Cargo.toml).
+# rstack needs Rust 1.85+ (rust-version in Cargo.toml).
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo_ok() {
   local v
@@ -81,4 +81,8 @@ if (( dry_run )); then
   exec cargo run --quiet --release --locked --manifest-path "$repo/Cargo.toml" -- --repo "$repo" apply "$@"
 fi
 cargo install --quiet --locked --force --path "$repo" --root "$HOME/.local"
-exec "$HOME/.local/bin/rstuck" --repo "$repo" apply "$@"
+# rstack was first called rstuck: remove that binary if an older bootstrap installed it.
+if [[ -e $HOME/.local/bin/rstuck ]]; then
+  cargo uninstall --quiet --root "$HOME/.local" rstuck 2>/dev/null || rm -f "$HOME/.local/bin/rstuck"
+fi
+exec "$HOME/.local/bin/rstack" --repo "$repo" apply "$@"

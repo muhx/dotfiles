@@ -16,7 +16,14 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 # The whole tree, as it would be committed, passes the secret check.
 cp -R "$repo/." "$work/all"
 rm -rf "$work/all/.git" "$work/all/target"
+# The hook also runs .pre-commit-config.yaml when pre-commit is installed.
 (cd "$work/all" && git init -q . && git add -A && .githooks/pre-commit) || fail "hook rejects clean tree"
+
+# A private key is caught by the pre-commit hooks, where pre-commit is installed.
+if command -v pre-commit >/dev/null; then
+  (cd "$work/all" && printf -- '-----BEGIN OPENSSH PRIVATE %s-----\nb3BlbnNzaC1rZXktdjEAAAAA\n' KEY > leaked && git add leaked)
+  if (cd "$work/all" && pre-commit run >/dev/null 2>&1); then fail "pre-commit missed a private key"; fi
+fi
 
 # Secret hook: clean tree passes, a planted token is blocked.
 cd "$work/repo"

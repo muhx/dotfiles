@@ -1,0 +1,205 @@
+# What rstack manages besides packages (packages/, Brewfile) and config files (home/).
+# `rstack sync` and `rstack apply` run the tools, seeds, copies, defaults and settings.
+# `rstack upgrade` runs the tools again. `rstack doctor` runs the checks.
+# This repo is PUBLIC: no secrets, tokens or private hostnames here.
+# `run` is a bash script that runs as you, so review changes to this file like code.
+# `os` takes "linux" and "macos". Leave it out for both. `~/` means your home directory.
+
+# [[tool]]: installed per user. `run` is skipped when `command` is already on PATH, or when
+# the `creates` path exists. Set exactly one of the two. Tools run in the order listed.
+# On Linux these are here because distro versions are too old or missing.
+# `rstack upgrade` runs `upgrade` for an installed tool, or `run` again when there is none.
+
+[[tool]]
+name = "antidote"
+os = ["linux"]
+creates = "~/.local/share/antidote"
+run = 'git clone -q --depth 1 https://github.com/mattmc3/antidote "$HOME/.local/share/antidote"'
+upgrade = 'git -C "$HOME/.local/share/antidote" pull -q --ff-only'
+
+# `fzf --zsh` needs fzf 0.48+, newer than Debian 12 and Ubuntu 22.04 ship.
+[[tool]]
+name = "fzf"
+os = ["linux"]
+creates = "~/.local/bin/fzf"
+run = '''
+dir="$HOME/.local/share/fzf"
+[ -d "$dir" ] || git clone -q --depth 1 https://github.com/junegunn/fzf "$dir"
+[ -x "$dir/bin/fzf" ] || "$dir/install" --bin
+ln -sf "$dir/bin/fzf" "$HOME/.local/bin/fzf"
+'''
+upgrade = '''
+dir="$HOME/.local/share/fzf"
+git -C "$dir" pull -q --ff-only
+"$dir/install" --bin
+'''
+
+[[tool]]
+name = "starship"
+os = ["linux"]
+command = "starship"
+run = 'curl -fsSL https://starship.rs/install.sh | sh -s -- -y -b "$HOME/.local/bin"'
+
+[[tool]]
+name = "zoxide"
+os = ["linux"]
+command = "zoxide"
+run = 'curl -fsSL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh -s -- --bin-dir "$HOME/.local/bin"'
+
+# Node.js 26 with its bundled npm: the official build, because apt and dnf ship older
+# majors and Homebrew's `node` moves on to newer ones. `npm install -g` stays inside this
+# directory, which .zshenv puts on PATH.
+[[tool]]
+name = "node"
+creates = "~/.local/share/node-v26/bin/node"
+run = '''
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
+  Darwin-x86_64) platform=darwin-x64 ;;
+  Darwin-arm64) platform=darwin-arm64 ;;
+  *) echo "no Node.js build for this machine" >&2; exit 1 ;;
+esac
+url=https://nodejs.org/dist/latest-v26.x
+dir="$HOME/.local/share/node-v26"
+tmp=$(mktemp -d "$HOME/.local/share/node-download.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/SHASUMS256.txt" "$url/SHASUMS256.txt"
+file=$(awk -v end="-$platform.tar.gz" '$2 ~ /^node-v26\./ && index($2, end) { print $2 }' "$tmp/SHASUMS256.txt")
+curl -fsSL -o "$tmp/$file" "$url/$file"
+if command -v sha256sum >/dev/null; then check=(sha256sum -c -); else check=(shasum -a 256 -c -); fi
+(cd "$tmp" && grep "  $file\$" SHASUMS256.txt | "${check[@]}")
+mkdir "$tmp/node"
+tar -xzf "$tmp/$file" -C "$tmp/node" --strip-components=1
+# Fails here, before installing, if a shared library is missing.
+"$tmp/node/bin/node" --version
+rm -rf "$dir"
+mv "$tmp/node" "$dir"
+for bin in node npm npx; do ln -sf "$dir/bin/$bin" "$HOME/.local/bin/$bin"; done
+'''
+
+# [[seed]]: created once with mode 600, then never touched.
+[[seed]]
+from = "zshrc.local.example"
+to = "~/.zshrc.local"
+
+# Agent forwarding is off unless a host turns it on. An existing ~/.ssh/config is kept.
+[[seed]]
+from = "ssh_config.example"
+to = "~/.ssh/config"
+
+# [[copy]]: copied (not linked) whenever it differs. The replaced file is backed up.
+# iTerm2 may rewrite its profile, and backups must stay outside DynamicProfiles.
+[[copy]]
+os = ["macos"]
+from = "iterm2/profile.json"
+to = "~/Library/Application Support/iTerm2/DynamicProfiles/source-terminal.json"
+
+# [[default]]: a macOS preference, written with `defaults write` when it differs. `value` is
+# true/false, a number or text. `restart` names an app to restart so it reads the new value.
+# Keyboard values apply after you log out and in again.
+
+[[default]]
+domain = "NSGlobalDomain"
+key = "AppleShowAllExtensions"
+value = true
+restart = "Finder"
+
+[[default]]
+domain = "com.apple.finder"
+key = "ShowPathbar"
+value = true
+restart = "Finder"
+
+# Faster key repeat (2 = 30 ms between repeats, 15 = 225 ms before the first).
+[[default]]
+domain = "NSGlobalDomain"
+key = "KeyRepeat"
+value = 2
+
+[[default]]
+domain = "NSGlobalDomain"
+key = "InitialKeyRepeat"
+value = 15
+
+# [[setting]]: a machine setting. `check` is a bash script that succeeds when the setting is
+# in place; otherwise `run` applies it, with the terminal attached so it can ask for a
+# password. `root = true` runs it through sudo. Settings come last in `rstack sync`.
+
+# Ask for the password as soon as the screen locks or the screensaver starts.
+[[setting]]
+name = "lock the screen immediately"
+os = ["macos"]
+check = 'sysadminctl -screenLock status 2>&1 | grep -q "is immediate"'
+run = '''
+echo "Type your macOS password to set the screen lock delay to immediate."
+sysadminctl -screenLock immediate -password -
+'''
+
+# sudo_local survives macOS updates. Touch ID does not work over SSH or inside tmux.
+[[setting]]
+name = "Touch ID for sudo"
+os = ["macos"]
+root = true
+check = 'grep -Eq "^auth[[:space:]].*pam_tid\.so" /etc/pam.d/sudo_local 2>/dev/null'
+run = '''
+if [ -f /etc/pam.d/sudo_local ]; then
+  printf 'auth       sufficient     pam_tid.so\n' >> /etc/pam.d/sudo_local
+else
+  sed 's/^#auth/auth/' /etc/pam.d/sudo_local.template > /etc/pam.d/sudo_local
+fi
+'''
+
+# [[check]]: something `rstack doctor` tests and you fix. `run` is a bash script that
+# succeeds when all is well; what it prints is shown when it fails, then `hint`.
+
+[[check]]
+name = "SSH private keys on disk have a passphrase"
+run = '''
+bad=0
+for key in "$HOME"/.ssh/*; do
+  [ -f "$key" ] && grep -q "PRIVATE KEY" "$key" 2>/dev/null || continue
+  if ssh-keygen -y -P "" -f "$key" >/dev/null 2>&1; then echo "no passphrase: $key"; bad=1; fi
+done
+exit $bad
+'''
+hint = "Keep the key in Bitwarden and delete the file, or add a passphrase: ssh-keygen -p -f <file>"
+
+[[check]]
+name = "SSH agent forwarding is off by default"
+run = 'ssh -G rstack-check.invalid | grep -qi "^forwardagent no"'
+hint = "Remove ForwardAgent from `Host *` in ~/.ssh/config; turn it on per host you trust."
+
+[[check]]
+name = "commits are signed"
+run = '[ "$(git config --global --includes --get commit.gpgsign)" = true ]'
+hint = "Run: rstack setup git"
+
+[[check]]
+name = "gh is logged in to GitHub"
+run = 'gh auth status --hostname github.com >/dev/null 2>&1'
+hint = "Run: rstack setup git"
+
+[[check]]
+name = "the disk is encrypted (FileVault)"
+os = ["macos"]
+run = 'fdesetup status | grep -q "FileVault is On"'
+hint = "System Settings > Privacy & Security > FileVault > Turn On"
+
+[[check]]
+name = "the firewall is on"
+os = ["macos"]
+run = '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate | grep -q enabled'
+hint = "System Settings > Network > Firewall > On"
+
+[[check]]
+name = "only identified apps may run (Gatekeeper)"
+os = ["macos"]
+run = 'spctl --status | grep -q "assessments enabled"'
+hint = "Run: sudo spctl --global-enable"
+
+[[check]]
+name = "macOS checks for updates automatically"
+os = ["macos"]
+run = 'softwareupdate --schedule | grep -q "turned on"'
+hint = "System Settings > General > Software Update > Automatic Updates"

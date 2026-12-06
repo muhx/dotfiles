@@ -1,0 +1,12 @@
+# Created once by rstack as ~/.ssh/config. The file is yours and is not tracked.
+# ssh uses the first value it finds, so put your own hosts ABOVE `Host *`.
+
+# A server you trust to use your keys while you are connected:
+# Host myserver
+#   HostName myserver.example.com
+#   ForwardAgent yes
+
+Host *
+  # A server you forward your agent to can use your keys. Off unless a host says yes.
+  ForwardAgent no
+  ServerAliveInterval 60

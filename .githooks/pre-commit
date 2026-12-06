@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # This repo is public: reject staged content that looks like a secret or an email.
-# shortcut: pattern match only; switch to gitleaks if this misses or over-blocks.
+# 1. This file's own patterns. They need nothing installed, so they run on every machine.
+# 2. The hooks in .pre-commit-config.yaml (gitleaks and more) where `pre-commit` is
+#    installed, or else gitleaks alone where that is installed.
+# `--scan-only` stops after step 1; .pre-commit-config.yaml calls it that way.
 secrets='(API_?KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\\?["'\'']?[[:space:]]*[=:][[:space:]]*\\?["'\'']?[A-Za-z0-9_/+.-]{8,}'
 secrets+='|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}'
 secrets+='|BEGIN [A-Z ]*PRIVATE KEY'
@@ -20,4 +23,15 @@ if [[ -n $hits ]]; then
   echo "commit blocked, possible secret or email at:" >&2
   echo "$hits" >&2
   exit 1
+fi
+[[ ${1:-} == --scan-only ]] && exit 0
+
+top=$(git rev-parse --show-toplevel) || exit 1
+if command -v pre-commit >/dev/null && [[ -f $top/.pre-commit-config.yaml ]]; then
+  # Step 1 already ran, so skip it there.
+  SKIP=public-repo-check pre-commit run --config "$top/.pre-commit-config.yaml" \
+    || { echo "commit blocked by a pre-commit hook" >&2; exit 1; }
+elif command -v gitleaks >/dev/null; then
+  gitleaks git --pre-commit --staged --redact --no-banner --log-level error \
+    || { echo "commit blocked by gitleaks" >&2; exit 1; }
 fi

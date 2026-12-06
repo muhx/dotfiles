@@ -17,8 +17,8 @@ impl Sandbox {
         fs::create_dir(root.path().join("home")).unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"));
         for item in [
-            "home", "packages", "iterm2", ".githooks", ".gitignore", "Brewfile", "rstuck.toml",
-            "zshrc.local.example",
+            "home", "packages", "iterm2", ".githooks", ".gitignore", "Brewfile", "rstack.toml",
+            "zshrc.local.example", "ssh_config.example",
         ] {
             let status = Command::new("cp")
                 .arg("-R")
@@ -46,13 +46,13 @@ impl Sandbox {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("XDG_CONFIG_HOME")
-            .env_remove("RSTUCK_REPO")
+            .env_remove("RSTACK_REPO")
             .current_dir(home);
         command
     }
 
-    fn rstuck_in(&self, repo: &Path, home: &Path, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_rstuck"), home)
+    fn rstack_in(&self, repo: &Path, home: &Path, args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_rstack"), home)
             .arg("--repo")
             .arg(repo)
             .args(args)
@@ -60,12 +60,12 @@ impl Sandbox {
             .unwrap()
     }
 
-    fn rstuck(&self, args: &[&str]) -> Output {
-        self.rstuck_in(&self.repo(), &self.home(), args)
+    fn rstack(&self, args: &[&str]) -> Output {
+        self.rstack_in(&self.repo(), &self.home(), args)
     }
 
     fn ok(&self, args: &[&str]) -> String {
-        let out = self.rstuck(args);
+        let out = self.rstack(args);
         assert!(out.status.success(), "{args:?}: {}", text(&out));
         text(&out)
     }
@@ -201,7 +201,7 @@ fn a_managed_gitconfig_is_never_copied_to_the_local_file() {
     let second = s.root.path().join("clone2");
     assert!(Command::new("cp").arg("-R").arg(s.repo()).arg(&second).status().unwrap().success());
     for repo in [s.repo(), s.repo(), second] {
-        let out = s.rstuck_in(&repo, &s.home(), &["apply", "--link-only"]);
+        let out = s.rstack_in(&repo, &s.home(), &["apply", "--link-only"]);
         assert!(out.status.success(), "{}", text(&out));
     }
     assert!(!s.home().join(".gitconfig.local").exists());
@@ -221,6 +221,33 @@ fn upgrading_from_install_sh_keeps_the_local_file_absent() {
     fs::write(s.home().join(".gitconfig"), old).unwrap();
     s.link();
     assert!(!s.home().join(".gitconfig.local").exists());
+}
+
+#[test]
+fn moving_the_clone_relinks_and_keeps_global_git_settings() {
+    let s = Sandbox::new();
+    s.link();
+    let set = s
+        .command("git", &s.home())
+        .args(["config", "--global", "user.name", "Set Later"])
+        .status()
+        .unwrap();
+    assert!(set.success());
+
+    let moved = s.root.path().join(".dotfiles");
+    fs::rename(s.repo(), &moved).unwrap();
+    let out = s.rstack_in(&moved, &s.home(), &["apply", "--link-only"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    assert_eq!(fs::read_link(s.home().join(".zshrc")).unwrap(), moved.join("home/.zshrc"));
+    assert_eq!(s.identity(), "Set Later");
+    let config = fs::read_to_string(s.home().join(".gitconfig")).unwrap();
+    assert_eq!(config.matches("path = ").count(), 1, "{config}");
+    assert!(config.contains(moved.join("home/.gitconfig").to_str().unwrap()), "{config}");
+    let status = text(&s.rstack_in(&moved, &s.home(), &["status"]));
+    for problem in ["config ", "gitconfig"] {
+        assert!(!status.contains(problem), "{status}");
+    }
 }
 
 #[test]
@@ -246,12 +273,12 @@ fn dry_run_changes_nothing() {
 #[test]
 fn status_reports_drift_in_config_files() {
     let s = Sandbox::new();
-    let out = s.rstuck(&["status"]);
+    let out = s.rstack(&["status"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(text(&out).contains("config missing"), "{}", text(&out));
     s.link();
     // Packages and tools depend on the machine running the test; config must be clean.
-    let after = text(&s.rstuck(&["status"]));
+    let after = text(&s.rstack(&["status"]));
     for problem in ["config ", "file missing", "gitconfig", "copy out of date"] {
         assert!(!after.contains(problem), "{after}");
     }
@@ -299,10 +326,28 @@ fn add_refuses_risky_files_and_changes_nothing() {
         "innocent/config", "../outside", ".ssh", "no-such-file",
     ] {
         // A good file in the same command must not be added either.
-        let out = s.rstuck(&["add", ".vimrc", bad]);
+        let out = s.rstack(&["add", ".vimrc", bad]);
         assert!(!out.status.success(), "accepted {bad}: {}", text(&out));
         assert_eq!(before, snapshot(s.root.path()), "{bad} changed something");
     }
+}
+
+#[test]
+fn help_covers_every_command() {
+    let s = Sandbox::new();
+    let top = s.ok(&["help"]);
+    for command in ["apply", "sync", "status", "doctor", "upgrade", "add", "pkg", "setup", "Examples:"] {
+        assert!(top.contains(command), "{command} missing from:\n{top}");
+    }
+    assert_eq!(top, s.ok(&["--help"]));
+    for command in [&["sync"][..], &["setup", "git"], &["pkg", "add"], &["apply"]] {
+        let mut args = vec!["help"];
+        args.extend(command);
+        assert!(s.ok(&args).contains("Usage: rstack"), "{command:?}");
+    }
+    // Help needs no repo, so it works before anything is set up.
+    let out = s.rstack_in(&s.home(), &s.home(), &["help"]);
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 #[test]
@@ -311,8 +356,8 @@ fn pkg_add_edits_the_lists() {
     s.ok(&["pkg", "add", "ripgrep", "--to", "common,brew"]);
     let listing = s.ok(&["pkg", "list"]);
     assert_eq!(listing.matches("ripgrep").count(), 2, "{listing}");
-    assert!(!s.rstuck(&["pkg", "add", "zsh-", "--to", "apt"]).status.success());
-    assert!(!s.rstuck(&["pkg", "add", "vim"]).status.success(), "--to is required");
+    assert!(!s.rstack(&["pkg", "add", "zsh-", "--to", "apt"]).status.success());
+    assert!(!s.rstack(&["pkg", "add", "vim"]).status.success(), "--to is required");
 }
 
 #[test]
@@ -340,10 +385,206 @@ fn hook_is_installed_as_a_copy() {
 }
 
 #[test]
+fn sync_pulls_then_links_what_is_new() {
+    let s = Sandbox::new();
+    let origin = s.root.path().join("origin");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = s
+            .command("git", &s.home())
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+    };
+    git(&s.repo(), &["init", "-q", "-b", "main"]);
+    git(&s.repo(), &["add", "-A"]);
+    git(&s.repo(), &["commit", "-qm", "first"]);
+    git(s.root.path(), &["clone", "-q", "--bare", "repo", "origin"]);
+    git(&s.repo(), &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&s.repo(), &["fetch", "-q", "origin"]);
+    git(&s.repo(), &["branch", "-q", "--set-upstream-to=origin/main"]);
+
+    // Another machine pushes a new config file.
+    let other = s.root.path().join("other");
+    git(s.root.path(), &["clone", "-q", "origin", "other"]);
+    fs::write(other.join("home/.newrc"), "new\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "second"]);
+    git(&other, &["push", "-q", "origin", "HEAD:main"]);
+
+    let dry = s.ok(&["sync", "--link-only", "--dry-run"]);
+    assert!(dry.contains("pull --ff-only"), "{dry}");
+    assert!(!s.repo().join("home/.newrc").exists(), "dry run pulled");
+
+    s.ok(&["sync", "--link-only", "--no-pull"]);
+    assert!(!s.home().join(".newrc").exists(), "--no-pull pulled");
+
+    s.ok(&["sync", "--link-only"]);
+    assert_eq!(
+        fs::read_link(s.home().join(".newrc")).unwrap(),
+        s.repo().join("home/.newrc")
+    );
+
+    // A pull that cannot fast-forward stops before anything else.
+    fs::write(s.repo().join("home/.localrc"), "local\n").unwrap();
+    git(&s.repo(), &["add", "-A"]);
+    git(&s.repo(), &["commit", "-qm", "local"]);
+    fs::write(other.join("home/.thirdrc"), "third\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "third"]);
+    git(&other, &["push", "-q", "origin", "HEAD:main"]);
+    let out = s.rstack(&["sync", "--link-only"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("--no-pull"), "{}", text(&out));
+    assert!(!s.home().join(".localrc").exists());
+}
+
+/// `gh` and `ssh-add` are stubbed: the account has no keys until `gh api -f` adds them.
+#[test]
+fn setup_git_takes_identity_and_keys_from_github() {
+    let s = Sandbox::new();
+    s.link();
+    let bin = s.root.path().join("bin");
+    let state = s.root.path().join("gh-state");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&state).unwrap();
+    let stub = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stub("ssh-add", "echo 'ssh-ed25519 AAAAagentkey Vault key'\n");
+    stub(
+        "gh",
+        &format!(
+            r#"state={}
+echo "$*" >> "$state/calls"
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "auth refresh") touch "$state/scope"; exit 0 ;;
+  "api user") printf 'octo\n42\n\n'; exit 0 ;;
+esac
+[ "$1" = api ] || exit 1
+for arg in "$@"; do
+  case $arg in user/keys | user/ssh_signing_keys) endpoint=$arg ;; key=*) key=${{arg#key=}} ;; esac
+done
+file="$state/$(basename "$endpoint")"
+if [ "$endpoint" = user/ssh_signing_keys ] && [ ! -e "$state/scope" ]; then exit 1; fi
+if [ -n "${{key:-}}" ]; then echo "$key" >> "$file"; else cat "$file" 2>/dev/null; fi
+exit 0
+"#,
+            state.display()
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        let out = s
+            .command(env!("CARGO_BIN_EXE_rstack"), &s.home())
+            .env("PATH", &path)
+            .arg("--repo")
+            .arg(s.repo())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    let global = |key: &str| {
+        let out = s
+            .command("git", &s.home())
+            .args(["config", "--global", "--includes", "--get", key])
+            .output()
+            .unwrap();
+        text(&out).trim().to_string()
+    };
+    // A signing setting written by `git config --global` would win over the local file.
+    let old = s
+        .command("git", &s.home())
+        .args(["config", "--global", "user.signingkey", "/old/key.pub"])
+        .status()
+        .unwrap();
+    assert!(old.success());
+
+    let before = snapshot(&s.home());
+    let dry = run(&["setup", "git", "--dry-run"]);
+    assert!(dry.contains("would run: gh api --silent user/keys"), "{dry}");
+    assert_eq!(before, snapshot(&s.home()), "dry run changed something");
+    assert!(!state.join("keys").exists(), "dry run added a key");
+
+    let out = run(&["setup", "git"]);
+    assert_eq!(global("user.name"), "octo");
+    assert_eq!(global("user.email"), format!("42+octo{}users.noreply.github.com", "@"));
+    assert_eq!(global("user.signingkey"), "key::ssh-ed25519 AAAAagentkey");
+    assert_eq!(global("gpg.format"), "ssh");
+    assert_eq!(global("commit.gpgsign"), "true");
+    let signers = fs::read_to_string(s.home().join(".config/git/allowed_signers")).unwrap();
+    assert!(signers.ends_with("namespaces=\"git\" ssh-ed25519 AAAAagentkey\n"), "{signers}");
+    assert_eq!(global("gpg.ssh.allowedSignersFile"), "~/.config/git/allowed_signers");
+    for kind in ["keys", "ssh_signing_keys"] {
+        assert_eq!(fs::read_to_string(state.join(kind)).unwrap(), "ssh-ed25519 AAAAagentkey\n", "{out}");
+    }
+    assert!(fs::read_to_string(state.join("calls")).unwrap().contains("title=Vault key"));
+    let tracked = fs::read_to_string(s.repo().join("home/.gitconfig")).unwrap();
+    assert!(!tracked.contains("octo"), "identity written into the repo");
+
+    // A second run adds no key and keeps an email that is already set.
+    let again = run(&["setup", "git"]);
+    assert_eq!(again.matches("already on GitHub").count(), 2, "{again}");
+    assert!(again.contains("user.email: kept"), "{again}");
+    assert_eq!(fs::read_to_string(state.join("keys")).unwrap().lines().count(), 1);
+    let signers = fs::read_to_string(s.home().join(".config/git/allowed_signers")).unwrap();
+    assert_eq!(signers.lines().count(), 1, "{signers}");
+}
+
+#[test]
+fn doctor_runs_the_checks_and_status_reports_settings() {
+    let s = Sandbox::new();
+    let manifest = r#"
+[[check]]
+name = "passes"
+run = 'true'
+hint = "nothing"
+
+[[check]]
+name = "fails"
+run = 'echo "found a problem"; exit 3'
+hint = "do the fix"
+
+[[check]]
+name = "other system"
+os = ["OTHER"]
+run = 'false'
+hint = "never shown"
+
+[[setting]]
+name = "marker exists"
+check = 'test -e "$HOME/marker"'
+run = 'touch "$HOME/marker"'
+"#;
+    let other = if cfg!(target_os = "macos") { "linux" } else { "macos" };
+    fs::write(s.repo().join("rstack.toml"), manifest.replace("OTHER", other)).unwrap();
+
+    let out = s.rstack(&["doctor"]);
+    let report = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    for expected in ["ok    passes", "FAIL  fails", "found a problem", "fix: do the fix", "1 check(s) failed"] {
+        assert!(report.contains(expected), "{expected} missing from:\n{report}");
+    }
+    assert!(!report.contains("other system"), "{report}");
+
+    assert!(text(&s.rstack(&["status"])).contains("setting not applied: marker exists"));
+    fs::write(s.home().join("marker"), "").unwrap();
+    assert!(!text(&s.rstack(&["status"])).contains("setting not applied"));
+}
+
+#[test]
 fn a_broken_manifest_stops_before_any_change() {
     let s = Sandbox::new();
-    fs::write(s.repo().join("rstuck.toml"), "[[tools]]\n").unwrap();
+    fs::write(s.repo().join("rstack.toml"), "[[tools]]\n").unwrap();
     let before = snapshot(&s.home());
-    assert!(!s.rstuck(&["apply", "--link-only"]).status.success());
+    assert!(!s.rstack(&["apply", "--link-only"]).status.success());
     assert_eq!(before, snapshot(&s.home()));
 }

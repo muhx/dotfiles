@@ -1,5 +1,18 @@
 # Tracked in a PUBLIC repo. Identity and signing go in ~/.gitconfig.local.
 # ~/.gitconfig includes this file (not a link), so `git config --global` does not write here.
+# Defaults for every machine. ~/.gitconfig.local, included last, can override them.
+[init]
+	defaultBranch = main
+[pull]
+	ff = only
+[push]
+	autoSetupRemote = true
+[fetch]
+	prune = true
+[merge]
+	conflictStyle = zdiff3
+[diff]
+	colorMoved = default
 [credential "https://github.com"]
 	helper =
 	helper = !gh auth git-credential

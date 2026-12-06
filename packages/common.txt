@@ -7,3 +7,5 @@ tmux
 htop
 tree
 gcc
+ripgrep
+jq

@@ -1,4 +1,4 @@
-//! `rstuck add`: start tracking a config file. The repo is public, so this is cautious.
+//! `rstack add`: start tracking a config file. The repo is public, so this is cautious.
 
 use anyhow::{bail, Context, Result};
 use std::fs;

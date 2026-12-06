@@ -6,12 +6,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ctx::{make_parent, output, Ctx};
+use crate::ctx::{make_parent, output, succeeds, Ctx};
 use crate::manifest::{applies, Manifest};
 
-const MARKER: &str = "# Managed by rstuck. Untracked: git config --global writes here.";
-/// Written by the install.sh that rstuck replaced.
-const OLD_MARKER: &str = "# Managed by dotfiles install.sh. Untracked: git config --global writes here.";
+const MARKER: &str = "# Managed by rstack. Untracked: git config --global writes here.";
+/// Written by the install.sh that rstack replaced, and by rstack under its first name.
+const OLD_MARKERS: [&str; 2] = [
+    "# Managed by dotfiles install.sh. Untracked: git config --global writes here.",
+    "# Managed by rstuck. Untracked: git config --global writes here.",
+];
 
 pub fn shared_gitconfig(ctx: &Ctx) -> PathBuf {
     ctx.repo.join("home/.gitconfig")
@@ -93,16 +96,30 @@ pub fn setup_gitconfig(ctx: &Ctx) -> Result<()> {
     }
     let path = ctx.home.join(".gitconfig");
     let local = ctx.home.join(".gitconfig.local");
-    // Keep an existing git identity: the old ~/.gitconfig becomes the local override.
-    // Never copy a file we wrote, which could make the local file include itself.
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-        && fs::symlink_metadata(&local).is_err()
-    {
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         let old = fs::read(&path)?;
         let ours = String::from_utf8_lossy(&old)
             .lines()
-            .any(|l| l == MARKER || l == OLD_MARKER);
-        if !ours {
+            .any(|l| l == MARKER || OLD_MARKERS.contains(&l));
+        if ours {
+            // The clone moved, or another clone wrote this file: point the include at this
+            // clone and keep what `git config --global` has added since.
+            if ctx.dry_run {
+                println!("would point {} at this clone", path.display());
+                return Ok(());
+            }
+            let mut config = Command::new("git");
+            config.arg("config").arg("-f").arg(&path);
+            // Fails when no include matches, which is fine.
+            succeeds(Command::new("git").arg("config").arg("-f").arg(&path).args([
+                "--unset-all",
+                "include.path",
+                r"/home/\.gitconfig$",
+            ]));
+            return ctx.run(config.args(["--add", "include.path"]).arg(shared_gitconfig(ctx)));
+        }
+        // Keep an existing git identity: the old ~/.gitconfig becomes the local override.
+        if fs::symlink_metadata(&local).is_err() {
             ctx.write(&local, &old, fs::metadata(&path)?.permissions().mode() & 0o777)?;
             if !ctx.dry_run {
                 println!("copied old ~/.gitconfig to ~/.gitconfig.local");

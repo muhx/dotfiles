@@ -1,43 +1,42 @@
-getantidote/use-omz
+# Every plugin is pinned to a commit, so a shell only runs code that was reviewed here.
+# `rstack upgrade` moves the pins to the newest commits; review and commit that diff.
+getantidote/use-omz pin:317648f75d2643abcd7cf580062a8999b11473d7
 
 # OMZ libraries and plugins
-ohmyzsh/ohmyzsh path:lib
-ohmyzsh/ohmyzsh path:plugins/colored-man-pages
-ohmyzsh/ohmyzsh path:plugins/copybuffer
-ohmyzsh/ohmyzsh path:plugins/copyfile
-ohmyzsh/ohmyzsh path:plugins/copypath
-ohmyzsh/ohmyzsh path:plugins/extract
-ohmyzsh/ohmyzsh path:plugins/globalias
-ohmyzsh/ohmyzsh path:plugins/magic-enter
-ohmyzsh/ohmyzsh path:plugins/fancy-ctrl-z
-ohmyzsh/ohmyzsh path:plugins/otp
-ohmyzsh/ohmyzsh path:plugins/zoxide
-ohmyzsh/ohmyzsh path:plugins/git
-ohmyzsh/ohmyzsh path:plugins/golang
-ohmyzsh/ohmyzsh path:plugins/python
-ohmyzsh/ohmyzsh path:plugins/ruby
-ohmyzsh/ohmyzsh path:plugins/rails
-ohmyzsh/ohmyzsh path:plugins/brew
-ohmyzsh/ohmyzsh path:plugins/macos conditional:is-macos
+ohmyzsh/ohmyzsh path:lib pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/colored-man-pages pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/copybuffer pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/copyfile pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/copypath pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/extract pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/globalias pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/magic-enter pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/fancy-ctrl-z pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/otp pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/zoxide pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/git pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/golang pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/python pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/ruby pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/rails pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/brew pin:1eebae3a3f2071b1502211547791e23495bbfb42
+ohmyzsh/ohmyzsh path:plugins/macos conditional:is-macos pin:1eebae3a3f2071b1502211547791e23495bbfb42
 
 # Core zsh plugins
-zsh-users/zsh-completions kind:fpath path:src
-zsh-users/zsh-autosuggestions
-zsh-users/zsh-history-substring-search
-zdharma-continuum/fast-syntax-highlighting kind:defer
+zsh-users/zsh-completions kind:fpath path:src pin:989b23277ab33e8d5e82df6aed936e846db9d8b8
+zsh-users/zsh-autosuggestions pin:85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+zsh-users/zsh-history-substring-search pin:a0bdb0d47dbaba31dba2db7af8c48a5d9c74049a
+zdharma-continuum/fast-syntax-highlighting kind:defer pin:4672ad5dd9ad68a7effc1476d65afb7c584ce2b3
 
 # Utilities
-romkatv/zsh-bench kind:path
-rupa/z
-olets/zsh-abbr kind:defer
-mattmc3/ez-compinit
+olets/zsh-abbr kind:defer pin:889f4772c12b9dbe4965bbd56f2572af0a28fa3b
+mattmc3/ez-compinit pin:5c9b6da88a463573e26e6846ff164026640ef2f6
 
 # Additional plugins
-belak/zsh-utils path:completion
-mattmc3/zephyr path:plugins/editor
-mattmc3/zephyr path:plugins/history
-mattmc3/zephyr path:plugins/prompt
-mattmc3/zephyr path:plugins/utility
-sindresorhus/pure kind:fpath
-mattmc3/zfunctions
-sei40kr/zsh-fast-alias-tips
+belak/zsh-utils path:completion pin:be71275c50506bf2dbedfd21c0fb5adcc5847c92
+mattmc3/zephyr path:plugins/editor pin:a141b00c021e24499765a1b9429c692d60d72ed9
+mattmc3/zephyr path:plugins/history pin:a141b00c021e24499765a1b9429c692d60d72ed9
+mattmc3/zephyr path:plugins/prompt pin:a141b00c021e24499765a1b9429c692d60d72ed9
+mattmc3/zephyr path:plugins/utility pin:a141b00c021e24499765a1b9429c692d60d72ed9
+mattmc3/zfunctions pin:f94ce963bbd1155321dc4ac8d3f9cb94b773d9ba
+sei40kr/zsh-fast-alias-tips pin:98c5e3e5889812d0520d926545a116c7f1b0ff91
