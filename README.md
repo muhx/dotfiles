@@ -127,7 +127,7 @@ On the other machine: `rstack sync`. It pulls, rebuilds `rstack` if its code cha
 
 - **Login:** runs `gh auth login` if `gh` is not logged in, and asks for the extra permission that signing keys need.
 - **Identity:** sets `user.name` to your GitHub username. It keeps a `user.email` that is already set. Otherwise it uses your public GitHub email, or GitHub's private `noreply` address if you have none.
-- **SSH key:** uses the key in your SSH agent (Bitwarden's, see below), or `~/.ssh/id_ed25519.pub` when the agent has none. With several keys in the agent, pick one with `--key <part of its name>`.
+- **SSH key:** asks Bitwarden's SSH agent directly, then the agent of your shell, and uses `~/.ssh/id_ed25519.pub` when neither has a key. If Bitwarden is installed but gives no key, it says whether the agent is off or the vault is locked. With several keys in the agent, pick one with `--key <part of its name>`.
 - **GitHub keys:** adds that public key to your account as an authentication key and as a signing key, unless it is there already.
 - **Signing:** turns on SSH signing for commits and tags with that key.
 
