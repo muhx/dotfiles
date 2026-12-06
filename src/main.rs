@@ -28,6 +28,7 @@ Examples:
   rstack doctor                         check security settings
   rstack upgrade                        newer packages, tools and zsh plugins
   rstack setup git                      git identity and SSH keys from GitHub
+  rstack setup ssh                      SSH keys only from Bitwarden, key files deleted
   rstack add ~/.config/tmux/tmux.conf   start tracking a config file
   rstack pkg add ripgrep --to common,brew
   rstack help <command>                 options of one command"
@@ -110,6 +111,15 @@ enum Setup {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Use only the Bitwarden SSH agent for SSH keys, and delete the key files in ~/.ssh
+    Ssh {
+        /// Also delete private keys that are not in Bitwarden, without asking
+        #[arg(long)]
+        yes: bool,
+        /// Show what would change without changing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -175,6 +185,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Setup(Setup::Git { key, dry_run }) => {
             setup::git(&ctx::Ctx::new(repo, dry_run)?, key.as_deref())?;
         }
+        Cmd::Setup(Setup::Ssh { yes, dry_run }) => setup::ssh(&ctx::Ctx::new(repo, dry_run)?, yes)?,
         Cmd::Pkg(Pkg::List) => {
             use packages::List;
             for list in [List::Common, List::Apt, List::Dnf] {

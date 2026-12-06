@@ -57,6 +57,7 @@ On a machine that already has its own `.zshrc`, move any secrets and custom line
 | `rstack status` | Lists what differs from the repo: system packages, tools, config links, seed and copied files, the git hook. Exit code 1 if anything does. It does not check zsh plugins, the login shell or versions. |
 | `rstack add <file>...` | Starts tracking config files: copies them into `home/`, then links them. Takes `--dry-run`. |
 | `rstack setup git` | Takes your git identity and SSH keys from your GitHub account. See [Git and GitHub](#git-and-github). Takes `--key <name>` and `--dry-run`. |
+| `rstack setup ssh` | Makes the Bitwarden SSH agent the only source of SSH keys and deletes the key files in `~/.ssh`. See [SSH keys in Bitwarden](#ssh-keys-in-bitwarden). Takes `--yes` and `--dry-run`. |
 | `rstack pkg add <name>... --to <list>` | Adds packages to `common`, `apt`, `dnf` or `brew` (several: `--to common,brew`; `--cask` for casks). |
 | `rstack pkg list` | Prints the package lists. |
 
@@ -144,12 +145,20 @@ You do this part once per machine:
 1. In Bitwarden: Settings > Enable SSH agent. Add or import your keys as "SSH key" items.
 2. Open a new terminal. `ssh-add -L` lists the vault's keys, and `ssh -T git@github.com` checks GitHub.
 3. Run `rstack setup git` to register the key with GitHub and sign commits with it.
+4. Run `rstack setup ssh` to use only Bitwarden's keys on this machine.
+
+`rstack setup ssh` needs the Bitwarden agent to be running with at least one key, and changes nothing otherwise. Try it with `--dry-run` first. It does two things:
+
+- **`~/.ssh/config`:** writes a marked part at the top that sets `IdentityAgent` to the Bitwarden socket and `IdentityFile none`. ssh then takes keys only from Bitwarden, also in apps that were not started from zsh, and no longer tries `~/.ssh/id_*`. The rest of the file stays as it is. An `IdentityFile` line of your own still adds that file, so the command lists those lines.
+- **Key files in `~/.ssh`:** deletes private keys with their `.pub` and `-cert.pub` files, and public keys that have no private key. There is no backup. A private key that is not in Bitwarden would be lost, so the command asks first for each one (`--yes` skips the question). A public key whose private key is in Bitwarden is kept. `config`, `known_hosts` and `authorized_keys` are not touched.
+
+It does not remove keys from your GitHub account or from servers' `authorized_keys`. If git signed with a key file that is now gone, run `rstack setup git` again.
 
 Linux servers have no desktop app. Connect with `ssh -A <host>`, or set `ForwardAgent yes` for hosts you trust in `~/.ssh/config`, and the server uses the keys from your Mac's Bitwarden.
 
 ## Security
 
-- `rstack doctor` checks this machine: SSH keys on disk without a passphrase, agent forwarding, commit signing, the GitHub login, and on macOS FileVault, the firewall, Gatekeeper and automatic updates. The checks are `[[check]]` entries in `rstack.toml`.
+- `rstack doctor` checks this machine: SSH keys on disk without a passphrase, keys from Bitwarden only (macOS), agent forwarding, commit signing, the GitHub login, and on macOS FileVault, the firewall, Gatekeeper and automatic updates. The checks are `[[check]]` entries in `rstack.toml`.
 - `rstack sync` applies the `[[setting]]` entries: on macOS, locking the screen immediately and Touch ID for sudo. Both ask for your password the first time.
 - `~/.ssh/config` is created once with agent forwarding off. Turn it on only for hosts you trust.
 - zsh plugins are pinned to commits (see above). The tools in `rstack.toml` are not pinned: Starship and zoxide come from their own install scripts, at the newest version.

@@ -539,6 +539,84 @@ exit 0
     assert_eq!(signers.lines().count(), 1, "{signers}");
 }
 
+/// `ssh-add` is stubbed, and a real socket stands in for the Bitwarden agent.
+#[test]
+fn setup_ssh_uses_only_bitwarden_and_deletes_other_keys() {
+    let s = Sandbox::new();
+    let home = s.home();
+    let bin = s.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("ssh-add"), "#!/bin/sh\necho 'ssh-ed25519 AAAAvault Vault key'\n").unwrap();
+    fs::set_permissions(bin.join("ssh-add"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        s.command(env!("CARGO_BIN_EXE_rstack"), &home)
+            .env("PATH", &path)
+            .stdin(std::process::Stdio::null())
+            .arg("--repo")
+            .arg(s.repo())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ssh = home.join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    // Built at run time so this file passes the secret check itself.
+    let private = format!("-----BEGIN OPENSSH PRIVATE {}-----\nnot a real key\n", "KEY");
+    let config = "Host x\n  IdentityFile ~/.ssh/id_old\n";
+    for (name, contents) in [
+        ("config", config),
+        ("known_hosts", "example.org ssh-ed25519 AAAAhost\n"),
+        ("authorized_keys", "ssh-ed25519 AAAAother someone\n"),
+        ("id_vault", private.as_str()),
+        ("id_vault.pub", "ssh-ed25519 AAAAvault me\n"),
+        ("id_old", private.as_str()),
+        ("id_old.pub", "ssh-ed25519 AAAAold me\n"),
+        ("id_old-cert.pub", "ssh-ed25519-cert-v01 AAAAcert me\n"),
+        ("vault_only.pub", "ssh-ed25519 AAAAvault me\n"),
+        ("orphan.pub", "ssh-ed25519 AAAAorphan me\n"),
+    ] {
+        fs::write(ssh.join(name), contents).unwrap();
+    }
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&ssh)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names.join(" ")
+    };
+
+    // Without the agent, nothing changes.
+    let before = snapshot(&home);
+    let out = run(&["setup", "ssh", "--yes"]);
+    assert!(!out.status.success() && text(&out).contains("not running"), "{}", text(&out));
+    assert_eq!(before, snapshot(&home));
+
+    let _agent = std::os::unix::net::UnixListener::bind(home.join(".bitwarden-ssh-agent.sock")).unwrap();
+    // The socket itself cannot be read, so only ~/.ssh is compared.
+    let before = snapshot(&ssh);
+    let dry = run(&["setup", "ssh", "--yes", "--dry-run"]);
+    assert!(dry.status.success() && text(&dry).contains("would delete"), "{}", text(&dry));
+    assert_eq!(before, snapshot(&ssh), "dry run changed something");
+
+    // With nobody to answer, the key that is not in the vault stays, with its files.
+    let out = run(&["setup", "ssh"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(names(), "authorized_keys config id_old id_old-cert.pub id_old.pub known_hosts vault_only.pub");
+    let written = fs::read_to_string(ssh.join("config")).unwrap();
+    assert!(written.starts_with("# >>> rstack setup ssh >>>"), "{written}");
+    assert!(written.contains("IdentityAgent \"~/.bitwarden-ssh-agent.sock\"\n  IdentityFile none\n"), "{written}");
+    assert!(written.ends_with(config), "{written}");
+    assert!(text(&out).contains("still names a key file"), "{}", text(&out));
+
+    let out = run(&["setup", "ssh", "--yes"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(names(), "authorized_keys config known_hosts vault_only.pub");
+    assert_eq!(fs::read_to_string(ssh.join("config")).unwrap(), written);
+    assert_eq!(fs::read_to_string(ssh.join("known_hosts")).unwrap(), "example.org ssh-ed25519 AAAAhost\n");
+}
+
 #[test]
 fn doctor_runs_the_checks_and_status_reports_settings() {
     let s = Sandbox::new();

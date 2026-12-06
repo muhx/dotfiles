@@ -166,6 +166,15 @@ exit $bad
 hint = "Keep the key in Bitwarden and delete the file, or add a passphrase: ssh-keygen -p -f <file>"
 
 [[check]]
+name = "SSH keys come only from the Bitwarden agent"
+os = ["macos"]
+run = '''
+ssh -G rstack-check.invalid | grep -qi "^identityagent .*bitwarden-ssh-agent\.sock" || { echo "ssh does not use the Bitwarden agent"; exit 1; }
+! ssh -G rstack-check.invalid | grep -i "^identityfile" | grep -vi "^identityfile none"
+'''
+hint = "Run: rstack setup ssh"
+
+[[check]]
 name = "SSH agent forwarding is off by default"
 run = 'ssh -G rstack-check.invalid | grep -qi "^forwardagent no"'
 hint = "Remove ForwardAgent from `Host *` in ~/.ssh/config; turn it on per host you trust."

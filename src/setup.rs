@@ -1,7 +1,10 @@
 //! `rstack setup git`: take the git identity and SSH keys from the GitHub account `gh` is
 //! logged in to. Identity and signing settings go in ~/.gitconfig.local, never in the repo.
+//! `rstack setup ssh`: make the Bitwarden SSH agent the only source of SSH keys.
 
 use anyhow::{bail, Context, Result};
+use std::io::Write;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -127,6 +130,179 @@ pub fn git(ctx: &Ctx, wanted: Option<&str>) -> Result<()> {
         println!("\nDry run: nothing was changed.");
     }
     Ok(())
+}
+
+/// Where the Bitwarden desktop app puts its agent socket. The second is the Mac App Store
+/// build. The same two paths are in home/.zshenv.
+const SOCKETS: &[&str] = &[
+    "~/.bitwarden-ssh-agent.sock",
+    "~/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock",
+];
+const BLOCK_START: &str = "# >>> rstack setup ssh >>>";
+const BLOCK_END: &str = "# <<< rstack setup ssh <<<";
+
+pub fn ssh(ctx: &Ctx, yes: bool) -> Result<()> {
+    let is_socket = |path: &Path| std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket());
+    let Some(socket) = SOCKETS.iter().find(|s| is_socket(&ctx.expand(s))) else {
+        bail!(
+            "the Bitwarden SSH agent is not running: no socket at {}. In the Bitwarden desktop \
+             app, turn on Settings > Enable SSH agent. Nothing was changed.",
+            SOCKETS.join(" or ")
+        );
+    };
+    // Nothing is deleted unless the agent answers with a key, so a key always remains.
+    let listed = Command::new("ssh-add")
+        .arg("-L")
+        .env("SSH_AUTH_SOCK", ctx.expand(socket))
+        .stderr(Stdio::null())
+        .output()
+        .context("cannot run ssh-add")?;
+    let vault: Vec<Key> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| parse_key(line, None))
+        .collect();
+    if vault.is_empty() {
+        bail!(
+            "the Bitwarden SSH agent at {socket} has no keys. Unlock the vault and add your \
+             key as an \"SSH key\" item. Nothing was changed."
+        );
+    }
+    let names: Vec<_> = vault.iter().map(|k| k.comment.as_str()).collect();
+    println!("Bitwarden SSH agent: {}", names.join(", "));
+    let in_vault = |key: &Option<Key>| key.as_ref().is_some_and(|k| vault.iter().any(|v| v.public == k.public));
+
+    // ~/.ssh/config: ssh takes the agent from here, also in apps that zsh did not start.
+    let config = ctx.home.join(".ssh/config");
+    let old = std::fs::read_to_string(&config).unwrap_or_default();
+    let new = with_block(&old, socket);
+    if new == old {
+        println!("{}: already uses only the Bitwarden agent", config.display());
+    } else {
+        ctx.write(&config, new.as_bytes(), 0o600)?;
+        if !ctx.dry_run {
+            println!("{}: keys come only from the Bitwarden agent", config.display());
+        }
+    }
+    for (number, line) in without_block(&new).lines().enumerate() {
+        let mut words = line.split(|c: char| c.is_whitespace() || c == '=').filter(|w| !w.is_empty());
+        if words.next().is_some_and(|w| w.eq_ignore_ascii_case("IdentityFile")) {
+            println!("note: your part of {} still names a key file (line {}): {}", config.display(), number + 1, line.trim());
+        }
+    }
+
+    // Key files in ~/.ssh. A key that is not in the vault is gone for good once deleted.
+    let mut delete: Vec<PathBuf> = Vec::new();
+    let mut kept = 0;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(ctx.home.join(".ssh"))
+        .map(|dir| dir.filter_map(|entry| Some(entry.ok()?.path())).collect())
+        .unwrap_or_default();
+    files.sort();
+    let is_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let add = |path: PathBuf, delete: &mut Vec<PathBuf>| {
+        if is_file(&path) && !delete.contains(&path) {
+            delete.push(path);
+        }
+    };
+    for file in files.iter().filter(|f| is_file(f)) {
+        let text = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
+        let name = file.to_string_lossy();
+        if text.contains("PRIVATE KEY-----") {
+            let public = PathBuf::from(format!("{name}.pub"));
+            // The key's own text when it has no passphrase, or else the file next to it.
+            let derived = Command::new("ssh-keygen").args(["-y", "-P", "", "-f"]).arg(file).stderr(Stdio::null()).output();
+            let key = derived
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| parse_key(&String::from_utf8_lossy(&out.stdout), None))
+                .or_else(|| parse_key(&std::fs::read_to_string(&public).ok()?, None));
+            if in_vault(&key) {
+                println!("{name}: private key, also in Bitwarden");
+            } else if !yes && !confirm(ctx, &format!("{name}: private key that is NOT in Bitwarden. Delete it for good?"))? {
+                println!("{name}: kept");
+                kept += 1;
+                continue;
+            }
+            add(file.clone(), &mut delete);
+            add(public, &mut delete);
+            add(PathBuf::from(format!("{name}-cert.pub")), &mut delete);
+        } else if name.ends_with(".pub") && !name.ends_with("-cert.pub") {
+            // A public key is kept when Bitwarden has its private key: git and ssh can
+            // name the key by this file. Next to a kept private key it stays too.
+            let private = PathBuf::from(name.trim_end_matches(".pub"));
+            let key = parse_key(&text, None);
+            if key.is_some() && !in_vault(&key) && !is_file(&private) {
+                add(file.clone(), &mut delete);
+            }
+        }
+    }
+    for file in &delete {
+        if ctx.dry_run {
+            println!("would delete {}", file.display());
+        } else {
+            std::fs::remove_file(file).with_context(|| format!("cannot delete {}", file.display()))?;
+            println!("deleted {}", file.display());
+        }
+    }
+    if delete.is_empty() && kept == 0 {
+        println!("No other SSH keys in {}", ctx.home.join(".ssh").display());
+    }
+
+    // Git may sign with a key file that is now gone.
+    if let Some(signing) = effective(ctx, "user.signingkey").filter(|s| !s.starts_with("key::")) {
+        let file = ctx.expand(&signing);
+        if delete.contains(&file) || !file.exists() {
+            println!("git signs with {signing}, which is gone. Run: rstack setup git");
+        }
+    }
+    if kept > 0 {
+        println!("{kept} private key(s) kept. ssh no longer offers them; move them into Bitwarden, then run this again.");
+    }
+    if ctx.dry_run {
+        println!("\nDry run: nothing was changed.");
+    }
+    Ok(())
+}
+
+/// Ask on the terminal. No answer (or a dry run) counts as no.
+fn confirm(ctx: &Ctx, question: &str) -> Result<bool> {
+    if ctx.dry_run {
+        println!("{question} (asked when not a dry run; --yes skips the question)");
+        return Ok(false);
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+/// The config without the part `rstack setup ssh` wrote.
+fn without_block(config: &str) -> String {
+    let mut inside = false;
+    let mut rest = String::new();
+    for line in config.split_inclusive('\n') {
+        match line.trim() {
+            BLOCK_START => inside = true,
+            BLOCK_END => inside = false,
+            _ if !inside => rest.push_str(line),
+            _ => {}
+        }
+    }
+    rest
+}
+
+/// The config with our part first: ssh uses the first value it finds, so the agent set here
+/// wins over any below, and `IdentityFile none` turns off the default ~/.ssh/id_* files.
+fn with_block(config: &str, socket: &str) -> String {
+    let rest = without_block(config);
+    let rest = rest.trim_start_matches('\n');
+    format!(
+        "{BLOCK_START}\n\
+         # Keys come only from the Bitwarden SSH agent. `rstack setup ssh` rewrites this part.\n\
+         Host *\n  IdentityAgent \"{socket}\"\n  IdentityFile none\n\
+         {BLOCK_END}\n{}{rest}",
+        if rest.is_empty() { "" } else { "\n" }
+    )
 }
 
 /// The keys of one kind on the account, or None when `gh` may not list them.
@@ -265,5 +441,21 @@ mod tests {
         // --key can also reach the file when the agent has other keys.
         let by_path = pick_key(&format!("{A} Personal\n"), &file, Some("id_ed25519")).unwrap().unwrap();
         assert_eq!(by_path.file.as_deref(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn the_ssh_config_block_comes_first_and_is_written_once() {
+        let socket = "~/.bitwarden-ssh-agent.sock";
+        let fresh = with_block("", socket);
+        assert!(fresh.starts_with(BLOCK_START) && fresh.ends_with(&format!("{BLOCK_END}\n")), "{fresh}");
+        let mine = "Host x\n  IdentityFile ~/.ssh/x\n\nHost *\n  ForwardAgent no\n";
+        let both = with_block(mine, socket);
+        assert!(both.starts_with(BLOCK_START) && both.ends_with(&format!("{BLOCK_END}\n\n{mine}")), "{both}");
+        assert_eq!(with_block(&both, socket), both);
+        assert_eq!(without_block(&both).trim_start(), mine);
+        // Another socket replaces the block.
+        let moved = with_block(&both, "~/other.sock");
+        assert!(moved.contains("other.sock") && !moved.contains("bitwarden-ssh-agent"), "{moved}");
+        assert_eq!(moved.matches(BLOCK_START).count(), 1);
     }
 }
