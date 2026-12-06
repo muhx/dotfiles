@@ -1,0 +1,28 @@
+# Secret detection for this PUBLIC repo. `rstack sync` installs the git hook
+# (.githooks/pre-commit), which runs these on every commit when `pre-commit` is installed.
+# Do not run `pre-commit install`: it would replace that hook.
+# Check everything by hand:  pre-commit run --all-files
+# Hooks are pinned to commits. Move them with:  pre-commit autoupdate --freeze
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: check-merge-conflict
+
+  # This repo's own patterns: API keys, tokens, passwords and any email address.
+  - repo: local
+    hooks:
+      - id: public-repo-check
+        name: secrets and email addresses (.githooks/pre-commit)
+        entry: .githooks/pre-commit --scan-only
+        language: system
+        pass_filenames: false
+        always_run: true

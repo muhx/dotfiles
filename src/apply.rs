@@ -1,4 +1,4 @@
-//! `rstuck apply`: bring this machine in line with the repo.
+//! `rstack apply`: bring this machine in line with the repo.
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::ctx::{output, prepend_path, succeeds, which, Ctx, Os};
 use crate::manifest::{applies, Manifest, Tool};
-use crate::{files, packages};
+use crate::{files, machine, packages};
 
 /// zsh-fast-alias-tips uses Rust edition 2024.
 const MIN_CARGO: (u32, u32) = (1, 85);
@@ -14,6 +14,8 @@ const MIN_CARGO: (u32, u32) = (1, 85);
 pub struct Options {
     pub link_only: bool,
     pub no_root: bool,
+    /// Install only the system packages that are not there, and upgrade none.
+    pub missing_only: bool,
 }
 
 pub fn run(ctx: &Ctx, options: &Options) -> Result<()> {
@@ -27,10 +29,10 @@ pub fn run(ctx: &Ctx, options: &Options) -> Result<()> {
         let local = ctx.home.join(".local");
         prepend_path(&[local.join("bin"), ctx.home.join(".cargo/bin")])?;
         match ctx.os {
-            Os::Macos => brew(ctx)?,
+            Os::Macos => brew(ctx, options.missing_only)?,
             Os::Linux => {
                 if !options.no_root {
-                    packages::install_linux(ctx)?;
+                    packages::install_linux(ctx, options.missing_only)?;
                 }
                 require(ctx, &["zsh", "git", "curl", "tar", "gcc"])?;
             }
@@ -57,6 +59,10 @@ pub fn run(ctx: &Ctx, options: &Options) -> Result<()> {
             login_shell(ctx)?;
         }
     }
+    // Last, so a password prompt that is cancelled leaves everything else done.
+    if !options.link_only {
+        machine::apply(ctx, &manifest, options.no_root)?;
+    }
     next_steps(ctx);
     Ok(())
 }
@@ -70,14 +76,18 @@ fn require(ctx: &Ctx, commands: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn brew(ctx: &Ctx) -> Result<()> {
+fn brew(ctx: &Ctx, missing_only: bool) -> Result<()> {
     prepend_path(&[PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")])?;
     if which("brew").is_none() {
         bail!("Install Homebrew first: https://brew.sh");
     }
-    let mut file = std::ffi::OsString::from("--file=");
-    file.push(ctx.repo.join("Brewfile"));
-    ctx.run(Command::new("brew").arg("bundle").arg(file))?;
+    if missing_only {
+        packages::install_missing_brew(ctx)?;
+    } else {
+        let mut file = std::ffi::OsString::from("--file=");
+        file.push(ctx.repo.join("Brewfile"));
+        ctx.run(Command::new("brew").arg("bundle").arg(file))?;
+    }
     if !std::path::Path::new("/Applications/iTerm.app").is_dir() {
         ctx.run(Command::new("brew").args(["install", "--cask", "iterm2"]))?;
     }
@@ -155,7 +165,7 @@ fn cargo_version(text: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-fn ensure_cargo(ctx: &Ctx) -> Result<()> {
+pub fn ensure_cargo(ctx: &Ctx) -> Result<()> {
     if which("cargo").is_some()
         && output(Command::new("cargo").arg("--version"))
             .ok()
@@ -221,7 +231,7 @@ fn next_steps(ctx: &Ctx) {
         "\nDone. Next:\n  \
          1. Put secrets and machine-specific settings in ~/.zshrc.local\n     \
          (if an old .zshrc was backed up, copy what you still need from it).\n  \
-         2. Set your git identity in ~/.gitconfig.local (see README).\n  {terminal}"
+         2. Run `rstack setup git` for your git identity, GitHub login and SSH keys.\n  {terminal}"
     );
 }
 

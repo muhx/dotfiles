@@ -16,14 +16,14 @@ zstyle ':zephyr:plugin:history' histfile "$HOME/.zsh_history"
 zstyle ':zephyr:plugin:history' histsize 10000
 zstyle ':zephyr:plugin:history' savehist 10000
 
-# Homebrew's antidote on macOS, a per-user clone on Linux (see rstuck.toml).
+# Homebrew's antidote on macOS, a per-user clone on Linux (see rstack.toml).
 () {
   local f
-  for f in ${commands[brew]:+"$(brew --prefix)/opt/antidote/share/antidote/antidote.zsh"} \
+  for f in ${HOMEBREW_PREFIX:+"$HOMEBREW_PREFIX/opt/antidote/share/antidote/antidote.zsh"} \
            "$HOME/.local/share/antidote/antidote.zsh"; do
     [[ -r $f ]] && { source "$f"; return; }
   done
-  print -u2 "antidote not found; run ~/dotfiles/bootstrap.sh"
+  print -u2 "antidote not found; run ~/.dotfiles/bootstrap.sh"
 }
 # Used by `conditional:` in .zsh_plugins.txt.
 is-macos() { [[ $OSTYPE == darwin* ]] }
@@ -54,9 +54,15 @@ HISTFILE="$HOME/.zsh_history"
 HISTSIZE=10000
 SAVEHIST=10000
 unsetopt INC_APPEND_HISTORY INC_APPEND_HISTORY_TIME
-setopt HIST_IGNORE_DUPS SHARE_HISTORY APPEND_HISTORY
+# HIST_IGNORE_SPACE: a command typed after a space is not saved (use it for secrets).
+setopt HIST_IGNORE_DUPS HIST_IGNORE_SPACE SHARE_HISTORY APPEND_HISTORY
 export EDITOR=vim
 alias ll='ls -lAh'
+# Nicer tools where they are installed (Brewfile); plain ones everywhere else.
+(( $+commands[eza] )) && alias ll='eza -la --git --group-directories-first'
+(( $+commands[bat] )) && export MANPAGER="sh -c 'col -bx | bat -l man -p'" MANROFFOPT=-c
+(( $+commands[delta] )) && export GIT_PAGER=delta
+(( $+commands[direnv] )) && eval "$(direnv hook zsh)"
 alias gs='git status'
 alias gd='git diff'
 alias gl='git log --oneline --graph --decorate -20'

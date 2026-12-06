@@ -1,11 +1,11 @@
-//! `rstuck status`: what differs between this machine and the repo. Changes nothing.
+//! `rstack status`: what differs between this machine and the repo. Changes nothing.
 
 use anyhow::Result;
 use std::fs;
 
 use crate::ctx::{prepend_path, Ctx};
 use crate::manifest::{applies, Manifest};
-use crate::{apply, files, packages};
+use crate::{apply, files, machine, packages};
 
 /// Print each difference and return how many there are.
 pub fn run(ctx: &Ctx) -> Result<usize> {
@@ -51,6 +51,8 @@ pub fn run(ctx: &Ctx) -> Result<usize> {
             problems.push("secret-check git hook is missing or out of date".into());
         }
     }
+
+    problems.extend(machine::differences(ctx, &manifest));
 
     for problem in &problems {
         println!("{problem}");

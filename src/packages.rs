@@ -95,7 +95,7 @@ pub fn add(repo: &Path, list: List, name: &str, cask: bool) -> Result<bool> {
     if !valid {
         bail!("not a valid package name: {name:?}");
     }
-    // rstuck installs these itself.
+    // rstack installs these itself.
     if name == "gh" && list != List::Brew {
         bail!("gh is installed from GitHub's own repo; keep it out of the Linux lists");
     }
@@ -164,13 +164,20 @@ pub struct Host {
 }
 
 /// Every root step needed for system packages. All lists are read and validated first,
-/// so a bad list stops the install before any root command runs.
-pub fn plan(repo: &Path, family: Family, host: &Host) -> Result<Vec<Step>> {
+/// so a bad list stops the install before any root command runs. With `only`, listed
+/// packages outside it are left alone (`rstack sync` passes the ones not installed).
+pub fn plan(repo: &Path, family: Family, host: &Host, only: Option<&[String]>) -> Result<Vec<Step>> {
     let mut names = read_list(repo, List::Common)?;
     let mut steps = Vec::new();
+    let keep = |names: &mut Vec<String>| {
+        if let Some(only) = only {
+            names.retain(|name| only.contains(name));
+        }
+    };
     match family {
         Family::Apt => {
             names.extend(read_list(repo, List::Apt)?);
+            keep(&mut names);
             let apt = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-yq"];
             let install = |names: &[String]| {
                 let mut argv: Vec<String> = apt.iter().map(|s| s.to_string()).collect();
@@ -179,8 +186,10 @@ pub fn plan(repo: &Path, family: Family, host: &Host) -> Result<Vec<Step>> {
                 Step::Root(argv)
             };
             let update = || root(&[apt[0], apt[1], apt[2], apt[3], "update"]);
-            steps.push(update());
-            steps.push(install(&names));
+            if !names.is_empty() {
+                steps.push(update());
+                steps.push(install(&names));
+            }
             if !host.has_gh {
                 const KEY: &str = "/etc/apt/keyrings/githubcli-archive-keyring.gpg";
                 const SOURCE: &str = "/etc/apt/sources.list.d/github-cli.list";
@@ -202,16 +211,19 @@ pub fn plan(repo: &Path, family: Family, host: &Host) -> Result<Vec<Step>> {
         }
         Family::Dnf { epel } => {
             names.extend(read_list(repo, List::Dnf)?);
-            if epel {
-                steps.push(root(&["dnf", "install", "-y", "epel-release"]));
-            }
+            keep(&mut names);
             // Rocky ships curl-minimal, which conflicts with curl: only add curl if absent.
             if !host.has_curl {
                 names.push("curl".into());
             }
-            let mut argv: Vec<String> = ["dnf", "install", "-y"].map(String::from).to_vec();
-            argv.extend(names);
-            steps.push(Step::Root(argv));
+            if !names.is_empty() {
+                if epel {
+                    steps.push(root(&["dnf", "install", "-y", "epel-release"]));
+                }
+                let mut argv: Vec<String> = ["dnf", "install", "-y"].map(String::from).to_vec();
+                argv.extend(names);
+                steps.push(Step::Root(argv));
+            }
             if !host.has_gh {
                 steps.push(Step::Fetch {
                     url: "https://cli.github.com/packages/rpm/gh-cli.repo",
@@ -228,18 +240,32 @@ fn host_family() -> Result<Family> {
     family(&fs::read_to_string("/etc/os-release").context("cannot read /etc/os-release")?)
 }
 
-pub fn install_linux(ctx: &Ctx) -> Result<()> {
+/// Install the listed system packages, or with `missing_only` just those not installed.
+pub fn install_linux(ctx: &Ctx, missing_only: bool) -> Result<()> {
     let family = host_family()?;
+    let only = if missing_only { Some(missing(ctx)?) } else { None };
     let arch = match family {
         Family::Apt => output(Command::new("dpkg").arg("--print-architecture"))?.trim().to_string(),
         Family::Dnf { .. } => String::new(),
     };
     let host = Host { has_gh: which("gh").is_some(), has_curl: which("curl").is_some(), arch };
-    for step in plan(&ctx.repo, family, &host)? {
+    for step in plan(&ctx.repo, family, &host, only.as_deref())? {
         match step {
             Step::Root(argv) => ctx.run(&mut ctx.root_command(&argv)?)?,
             Step::Fetch { url, to } => fetch_as_root(ctx, url, to)?,
         }
+    }
+    Ok(())
+}
+
+/// Newer versions of the listed packages. apt's install upgrades them; dnf needs `upgrade`.
+pub fn upgrade_linux(ctx: &Ctx) -> Result<()> {
+    install_linux(ctx, false)?;
+    if let Family::Dnf { .. } = host_family()? {
+        let mut argv: Vec<String> = ["dnf", "upgrade", "-y"].map(String::from).to_vec();
+        argv.extend(read_list(&ctx.repo, List::Common)?);
+        argv.extend(read_list(&ctx.repo, List::Dnf)?);
+        ctx.run(&mut ctx.root_command(&argv)?)?;
     }
     Ok(())
 }
@@ -262,20 +288,41 @@ fn fetch_as_root(ctx: &Ctx, url: &str, to: &str) -> Result<()> {
     ctx.run(&mut ctx.root_command(&argv)?)
 }
 
+/// (kind, name) for Brewfile entries that Homebrew has not installed.
+fn missing_brew(ctx: &Ctx) -> Result<Vec<(String, String)>> {
+    if which("brew").is_none() {
+        bail!("Homebrew is not installed");
+    }
+    let listed = read_brewfile(&ctx.repo)?;
+    if let Some((_, bad)) = listed.iter().find(|(_, name)| !valid_brew_name(name)) {
+        bail!("bad package name in Brewfile: {bad}");
+    }
+    Ok(listed
+        .into_iter()
+        .filter(|(kind, name)| {
+            let flag = if kind == "cask" { "--cask" } else { "--formula" };
+            !succeeds(Command::new("brew").args(["list", flag, name]))
+        })
+        .collect())
+}
+
+/// Install the Brewfile entries that are not installed, and upgrade nothing.
+pub fn install_missing_brew(ctx: &Ctx) -> Result<()> {
+    let missing = missing_brew(ctx)?;
+    // --adopt takes over an app that was installed by hand, if it is the same version.
+    for (kind, flags) in [("brew", &["--formula"][..]), ("cask", &["--cask", "--adopt"])] {
+        let names: Vec<_> = missing.iter().filter(|(k, _)| k == kind).map(|(_, n)| n).collect();
+        if !names.is_empty() {
+            ctx.run(Command::new("brew").arg("install").args(flags).args(names))?;
+        }
+    }
+    Ok(())
+}
+
 /// Listed system packages that are not installed.
 pub fn missing(ctx: &Ctx) -> Result<Vec<String>> {
     if ctx.os == crate::ctx::Os::Macos {
-        if which("brew").is_none() {
-            bail!("Homebrew is not installed");
-        }
-        return Ok(read_brewfile(&ctx.repo)?
-            .into_iter()
-            .filter(|(kind, name)| {
-                let flag = if kind == "cask" { "--cask" } else { "--formula" };
-                !succeeds(Command::new("brew").args(["list", flag, name]))
-            })
-            .map(|(_, name)| name)
-            .collect());
+        return Ok(missing_brew(ctx)?.into_iter().map(|(_, name)| name).collect());
     }
     let family = host_family()?;
     let mut names = read_list(&ctx.repo, List::Common)?;
@@ -345,8 +392,8 @@ mod tests {
     fn real_lists_produce_the_expected_installs() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
         let present = Host { has_gh: true, has_curl: true, arch: "amd64".into() };
-        let apt = installed(&plan(repo, Family::Apt, &present).unwrap());
-        let dnf = installed(&plan(repo, Family::Dnf { epel: true }, &present).unwrap());
+        let apt = installed(&plan(repo, Family::Apt, &present, None).unwrap());
+        let dnf = installed(&plan(repo, Family::Dnf { epel: true }, &present, None).unwrap());
         for name in ["zsh", "git", "tar", "gzip", "tmux", "htop", "tree", "gcc"] {
             assert!(apt.iter().any(|n| n == name), "apt: {name}");
             assert!(dnf.iter().any(|n| n == name), "dnf: {name}");
@@ -361,14 +408,32 @@ mod tests {
     fn gh_epel_and_curl_are_added_only_when_needed() {
         let (_dir, repo) = repo_with("zsh\n", "", "");
         let bare = Host { has_gh: false, has_curl: false, arch: "arm64".into() };
-        let apt = plan(&repo, Family::Apt, &bare).unwrap();
+        let apt = plan(&repo, Family::Apt, &bare, None).unwrap();
         assert_eq!(installed(&apt), ["zsh", "gh"]);
         assert!(apt.iter().any(|s| matches!(s, Step::Fetch { .. })));
-        let rocky = plan(&repo, Family::Dnf { epel: true }, &bare).unwrap();
+        let rocky = plan(&repo, Family::Dnf { epel: true }, &bare, None).unwrap();
         assert_eq!(rocky[0], root(&["dnf", "install", "-y", "epel-release"]));
         assert_eq!(installed(&rocky), ["zsh", "curl", "gh"]);
-        let fedora = plan(&repo, Family::Dnf { epel: false }, &bare).unwrap();
+        let fedora = plan(&repo, Family::Dnf { epel: false }, &bare, None).unwrap();
         assert!(!format!("{fedora:?}").contains("epel"));
+    }
+
+    #[test]
+    fn only_missing_packages_are_installed() {
+        let (_dir, repo) = repo_with("zsh\ntmux\n", "libc6-dev\n", "libatomic\n");
+        let present = Host { has_gh: true, has_curl: true, arch: "amd64".into() };
+        let only = ["tmux".to_string(), "libatomic".into(), "unlisted".into()];
+        let apt = plan(&repo, Family::Apt, &present, Some(&only)).unwrap();
+        assert_eq!(installed(&apt), ["tmux"]);
+        let rocky = plan(&repo, Family::Dnf { epel: true }, &present, Some(&only)).unwrap();
+        assert_eq!(installed(&rocky), ["tmux", "libatomic"]);
+        // Nothing missing: no root command at all, not even an index update or EPEL.
+        for family in [Family::Apt, Family::Dnf { epel: true }] {
+            assert!(plan(&repo, family, &present, Some(&[])).unwrap().is_empty());
+        }
+        let bare = Host { has_gh: false, has_curl: false, arch: "amd64".into() };
+        let rocky = plan(&repo, Family::Dnf { epel: true }, &bare, Some(&[])).unwrap();
+        assert_eq!(installed(&rocky), ["curl", "gh"]);
     }
 
     #[test]
@@ -378,7 +443,7 @@ mod tests {
         for bad in ["--allow-unauthenticated", "zsh-", "two names", "*", "x;id", ".x"] {
             fs::write(repo.join("packages/apt.txt"), bad).unwrap();
             let host = Host { has_gh: true, has_curl: true, arch: "amd64".into() };
-            assert!(plan(&repo, Family::Apt, &host).is_err(), "accepted {bad}");
+            assert!(plan(&repo, Family::Apt, &host, None).is_err(), "accepted {bad}");
         }
         fs::remove_file(repo.join("packages/apt.txt")).unwrap();
         assert!(read_list(&repo, List::Apt).is_err());
